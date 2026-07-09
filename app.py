@@ -40,6 +40,7 @@ OUTPUT_DIR = BASE_DIR / "outputs" / "gorsel_uretimi"
 
 def resolve_image_path(gorsel_yolu: str) -> Path:
     """Windows/Linux mutlak yolunu BASE_DIR'e göre çöz."""
+    import re as _re
     p = Path(gorsel_yolu)
     if p.is_file():
         return p
@@ -62,6 +63,15 @@ def resolve_image_path(gorsel_yolu: str) -> Path:
             candidate = BASE_DIR / normalized[idx:]
             if candidate.is_file():
                 return candidate
+    # sayfa-N segmentini atlayarak tekrar dene
+    stripped = _re.sub(r"/sayfa-\d+/", "/", normalized)
+    if stripped != normalized:
+        for anchor in anchors:
+            if anchor in stripped:
+                idx = stripped.index(anchor)
+                candidate = BASE_DIR / stripped[idx:]
+                if candidate.is_file():
+                    return candidate
     return p
 
 
