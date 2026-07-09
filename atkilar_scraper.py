@@ -1,0 +1,386 @@
+import csv
+import json
+import re
+import shutil
+import time
+from html import unescape
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urljoin, urlparse
+
+import requests
+from bs4 import BeautifulSoup
+
+try:
+    from openpyxl import Workbook
+except Exception:
+    Workbook = None
+
+
+BASE_URL = "https://nordbron.com"
+ROOT = Path(__file__).resolve().parent
+OUT_ROOT = ROOT / "atkilar_cekimi"
+PRODUCTS_ROOT = OUT_ROOT / "urunler"
+OUTPUT_CSV = OUT_ROOT / "atkilar_page_1_2.csv"
+OUTPUT_XLSX = OUT_ROOT / "atkilar_page_1_2.xlsx"
+
+PAGE_URLS = [
+    "https://nordbron.com/atkilar?o=1&page=1",
+    "https://nordbron.com/atkilar?o=1&page=2",
+]
+
+HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/126.0 Safari/537.36"
+    ),
+    "Accept-Language": "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7",
+}
+
+
+def clean_text(value):
+    value = unescape(str(value or ""))
+    value = re.sub(r"<[^>]+>", " ", value)
+    value = re.sub(r"\s+", " ", value).strip()
+    return value
+
+
+def slugify(value, fallback="urun"):
+    tr_map = str.maketrans("çğıöşüÇĞİÖŞÜâîÂÎ", "cgiosuCGIOSUaiAI")
+    value = unquote(str(value or "")).translate(tr_map).lower()
+    value = re.sub(r"[^a-z0-9]+", "-", value)
+    value = re.sub(r"-+", "-", value).strip("-")
+    return value[:120] or fallback
+
+
+def get_text(session, url, retries=3):
+    last_error = None
+    for attempt in range(1, retries + 1):
+        try:
+            response = session.get(url, timeout=40)
+            response.raise_for_status()
+            response.encoding = "utf-8"
+            return response.text
+        except Exception as exc:
+            last_error = exc
+            print(f"  ! {attempt}/{retries} sayfa alinamadi: {url} ({exc})")
+            time.sleep(1.5 * attempt)
+    raise last_error
+
+
+def get_bytes(session, url, retries=3):
+    last_error = None
+    for attempt in range(1, retries + 1):
+        try:
+            response = session.get(url, timeout=45)
+            response.raise_for_status()
+            return response.content, response.headers.get("content-type", "")
+        except Exception as exc:
+            last_error = exc
+            print(f"  ! {attempt}/{retries} gorsel alinamadi: {url} ({exc})")
+            time.sleep(1.5 * attempt)
+    raise last_error
+
+
+def iter_json_ld(soup):
+    for tag in soup.find_all("script", attrs={"type": "application/ld+json"}):
+        raw = (tag.string or tag.get_text() or "").strip()
+        if not raw:
+            continue
+        try:
+            yield json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+
+
+def normalize_image_url(url):
+    if not url or str(url).startswith("data:"):
+        return ""
+    return urljoin(BASE_URL, str(url).replace("/10/", "/1080/").replace("/180/", "/1080/"))
+
+
+def best_image_from_srcset(srcset):
+    if not srcset:
+        return ""
+    urls = [part.strip().split()[0] for part in srcset.split(",") if part.strip()]
+    return urls[-1] if urls else ""
+
+
+def product_links_from_json_ld(soup):
+    products = []
+    for data in iter_json_ld(soup):
+        if not (isinstance(data, dict) and data.get("@type") == "ItemList"):
+            continue
+        for element in data.get("itemListElement", []):
+            item = element.get("item") if isinstance(element, dict) else None
+            if not isinstance(item, dict):
+                continue
+            offer = item.get("offers") or {}
+            if isinstance(offer, list):
+                offer = offer[0] if offer and isinstance(offer[0], dict) else {}
+            image = item.get("image")
+            if isinstance(image, list):
+                image = image[0] if image else ""
+            url = offer.get("url") or item.get("url")
+            if url:
+                products.append(
+                    {
+                        "urun_adi": clean_text(item.get("name")),
+                        "urun_url": urljoin(BASE_URL, url),
+                        "liste_gorsel_url": normalize_image_url(image),
+                    }
+                )
+    return products
+
+
+def product_links_from_cards(soup):
+    products = []
+    for card in soup.select('[class*="product-card"]'):
+        link = card.find("a", href=True)
+        title = card.select_one('[class*="productTitle"]')
+        if not link or not title:
+            continue
+        image_url = ""
+        for img in card.find_all("img"):
+            candidate = best_image_from_srcset(img.get("srcset") or img.get("srcSet")) or img.get("src") or ""
+            if candidate and not candidate.startswith("data:"):
+                image_url = candidate
+                break
+            style = img.get("style") or ""
+            match = re.search(r'background-image:url\((?:"|&quot;)?([^"&\)]+)', style)
+            if match:
+                image_url = match.group(1)
+                break
+        products.append(
+            {
+                "urun_adi": clean_text(title.get_text(" ")),
+                "urun_url": urljoin(BASE_URL, link["href"]),
+                "liste_gorsel_url": normalize_image_url(image_url),
+            }
+        )
+    return products
+
+
+def collect_products(session):
+    products = []
+    for page_url in PAGE_URLS:
+        print(f"Liste sayfasi: {page_url}")
+        soup = BeautifulSoup(get_text(session, page_url), "html.parser")
+        # JSON-LD on this site only exposes the first 10 products. Product cards
+        # contain the full rendered listing, so prefer cards and keep JSON-LD as fallback.
+        page_products = product_links_from_cards(soup) or product_links_from_json_ld(soup)
+        page_no = parse_qs(urlparse(page_url).query).get("page", [""])[0]
+        print(f"  Bulunan urun: {len(page_products)}")
+        for product in page_products:
+            product["kategori"] = "atkilar"
+            product["liste_sayfasi"] = page_url
+            product["sayfa"] = page_no
+            products.append(product)
+    return products
+
+
+def visible_product_text(soup):
+    main = soup.find("main") or soup.body or soup
+    text = clean_text(main.get_text(" "))
+    stop_words = [
+        "Yorum Ekle",
+        "Benzer Ürünler",
+        "Son Baktıklarınız",
+        "Koleksiyon",
+        "İletişim",
+        "Sipariş Destek",
+    ]
+    cut_at = len(text)
+    for word in stop_words:
+        index = text.find(word)
+        if index >= 0:
+            cut_at = min(cut_at, index)
+    return text[:cut_at].strip()
+
+
+def extract_between(text, starts, ends):
+    start_match = None
+    for start in starts:
+        match = re.search(start, text, flags=re.I)
+        if match and (start_match is None or match.start() < start_match.start()):
+            start_match = match
+    if not start_match:
+        return ""
+    start_index = start_match.end()
+    end_index = len(text)
+    for end in ends:
+        match = re.search(end, text[start_index:], flags=re.I)
+        if match:
+            end_index = min(end_index, start_index + match.start())
+    return clean_text(text[start_index:end_index])
+
+
+def extract_variant_value(soup, label_name):
+    for wrapper in soup.select('div[class*="variant-wrapper_container"]'):
+        label = wrapper.select_one('label[class*="variant-wrapper_label"]')
+        if clean_text(label.get_text(" ") if label else "").lower() != label_name.lower():
+            continue
+        values = []
+        for item in wrapper.select('div[class*="variantItem"], div[class*="boxVariantValue"]'):
+            text = clean_text(item.get_text(" "))
+            if text and text not in values:
+                values.append(text)
+        if values:
+            return " | ".join(values)
+    return ""
+
+
+def extract_color(product, soup, page_text):
+    if " - " in product["urun_adi"]:
+        return clean_text(product["urun_adi"].rsplit(" - ", 1)[-1])
+    query = parse_qs(urlparse(product["urun_url"]).query)
+    if query.get("renk"):
+        return clean_text(query["renk"][0].replace("-", " ").title())
+    variant_color = extract_variant_value(soup, "Renk")
+    if variant_color:
+        return variant_color.replace("- ", "").strip()
+    return extract_between(
+        page_text,
+        [r"\bRenk\s*-\s*"],
+        [r"\bBeden\b", r"\bSEPETE EKLE\b", r"\bÖzellikler\b", r"\bOzellikler\b"],
+    )
+
+
+def extract_features(page_text):
+    return extract_between(
+        page_text,
+        [r"\bÖzellikler\b", r"\bOzellikler\b"],
+        [r"\bBakım\b", r"\bBakim\b", r"\bYorum Ekle\b", r"\bDeğerlendirme\b"],
+    )
+
+
+def extract_size_from_variant_wrapper(soup, product_url):
+    size = extract_variant_value(soup, "Beden")
+    if size:
+        return size
+
+    query = parse_qs(urlparse(product_url).query)
+    if query.get("beden"):
+        return clean_text(query["beden"][0].replace("-", " ").title())
+    return ""
+
+
+def infer_extension(url, content_type):
+    suffix = Path(urlparse(url).path).suffix.lower()
+    if suffix in {".jpg", ".jpeg", ".png", ".webp"}:
+        return suffix
+    if "png" in content_type:
+        return ".png"
+    if "webp" in content_type:
+        return ".webp"
+    return ".jpg"
+
+
+def download_image(session, image_url, product_dir):
+    if not image_url:
+        return ""
+    images_dir = product_dir / "images"
+    images_dir.mkdir(parents=True, exist_ok=True)
+    content, content_type = get_bytes(session, image_url)
+    path = images_dir / f"01{infer_extension(image_url, content_type)}"
+    path.write_bytes(content)
+    return str(path)
+
+
+def product_key(product):
+    parsed = urlparse(product["urun_url"])
+    return f"{parsed.path}?{parsed.query}"
+
+
+def reset_output():
+    resolved_root = OUT_ROOT.resolve()
+    expected_root = (ROOT / "atkilar_cekimi").resolve()
+    if resolved_root == expected_root and OUT_ROOT.exists():
+        shutil.rmtree(OUT_ROOT)
+    PRODUCTS_ROOT.mkdir(parents=True, exist_ok=True)
+
+
+def write_tables(rows):
+    fields = [
+        "kategori",
+        "sayfa",
+        "urun_adi",
+        "renk",
+        "beden",
+        "ozellikler",
+        "urun_url",
+        "gorsel_yolu",
+        "gorsel_url",
+        "urun_klasoru",
+        "liste_sayfasi",
+    ]
+    OUTPUT_CSV.parent.mkdir(parents=True, exist_ok=True)
+    with OUTPUT_CSV.open("w", newline="", encoding="utf-8-sig") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(rows)
+
+    if Workbook is None:
+        return
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Atkilar"
+    ws.append(fields)
+    for row in rows:
+        ws.append([row.get(field, "") for field in fields])
+    for cells in ws.columns:
+        width = max(len(str(cell.value or "")) for cell in cells)
+        ws.column_dimensions[cells[0].column_letter].width = min(max(width + 2, 12), 70)
+    ws.freeze_panes = "A2"
+    wb.save(OUTPUT_XLSX)
+
+
+def main():
+    reset_output()
+    session = requests.Session()
+    session.headers.update(HEADERS)
+
+    unique = {}
+    for product in collect_products(session):
+        unique.setdefault(product_key(product), product)
+
+    products = list(unique.values())
+    print(f"Toplam tekil atki urunu: {len(products)}")
+    rows = []
+
+    for index, product in enumerate(products, 1):
+        print(f"[{index}/{len(products)}] {product['urun_adi']}")
+        soup = BeautifulSoup(get_text(session, product["urun_url"]), "html.parser")
+        page_text = visible_product_text(soup)
+        product_dir = PRODUCTS_ROOT / slugify(product["urun_adi"], "urun")
+        product_dir.mkdir(parents=True, exist_ok=True)
+        image_path = download_image(session, product["liste_gorsel_url"], product_dir)
+
+        row = {
+            "kategori": product["kategori"],
+            "sayfa": product["sayfa"],
+            "urun_adi": product["urun_adi"],
+            "renk": extract_color(product, soup, page_text),
+            "beden": extract_size_from_variant_wrapper(soup, product["urun_url"]),
+            "ozellikler": extract_features(page_text),
+            "urun_url": product["urun_url"],
+            "gorsel_yolu": image_path,
+            "gorsel_url": product["liste_gorsel_url"],
+            "urun_klasoru": str(product_dir),
+            "liste_sayfasi": product["liste_sayfasi"],
+        }
+        (product_dir / "urun_bilgileri.json").write_text(
+            json.dumps(row, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        rows.append(row)
+
+    write_tables(rows)
+    print(f"CSV yazildi: {OUTPUT_CSV}")
+    if Workbook is not None:
+        print(f"Excel yazildi: {OUTPUT_XLSX}")
+    print(f"Urun klasorleri: {PRODUCTS_ROOT}")
+
+
+if __name__ == "__main__":
+    main()

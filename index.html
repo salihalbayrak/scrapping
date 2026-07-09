@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nordbron Görsel Üretici</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#0f0f11;color:#e8e8ec;min-height:100vh}
+
+/* Layout */
+.layout{display:grid;grid-template-columns:320px 1fr;height:100vh;overflow:hidden}
+
+/* Sidebar */
+.sidebar{background:#18181b;border-right:1px solid #27272a;display:flex;flex-direction:column;overflow:hidden}
+.sidebar-head{padding:16px;border-bottom:1px solid #27272a;flex-shrink:0}
+.sidebar-head h1{font-size:15px;font-weight:700;color:#fff;letter-spacing:.3px}
+.sidebar-head p{font-size:11px;color:#71717a;margin-top:2px}
+
+.filter-bar{padding:10px 12px;border-bottom:1px solid #27272a;display:flex;gap:8px;flex-shrink:0}
+.filter-bar select,.filter-bar input{flex:1;background:#27272a;border:1px solid #3f3f46;border-radius:6px;color:#e8e8ec;padding:6px 8px;font-size:12px;outline:none}
+.filter-bar select:focus,.filter-bar input:focus{border-color:#6366f1}
+
+.product-list{flex:1;overflow-y:auto;padding:8px}
+.product-list::-webkit-scrollbar{width:4px}
+.product-list::-webkit-scrollbar-thumb{background:#3f3f46;border-radius:2px}
+
+.product-card{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:8px;cursor:pointer;transition:background .15s;border:1px solid transparent;margin-bottom:4px}
+.product-card:hover{background:#27272a}
+.product-card.selected{background:#1e1b4b;border-color:#6366f1}
+.product-card img{width:48px;height:48px;object-fit:cover;border-radius:6px;background:#27272a;flex-shrink:0}
+.product-card .info{min-width:0}
+.product-card .name{font-size:12px;font-weight:600;color:#e8e8ec;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.product-card .meta{font-size:11px;color:#71717a;margin-top:1px}
+.badge{display:inline-block;font-size:10px;background:#27272a;color:#a1a1aa;border-radius:4px;padding:1px 5px;margin-left:4px}
+
+/* Main */
+.main{display:flex;flex-direction:column;overflow:hidden}
+.main-head{padding:16px 20px;border-bottom:1px solid #27272a;flex-shrink:0;display:flex;align-items:center;gap:12px}
+.main-head h2{font-size:14px;font-weight:600;color:#fff}
+.tabs{display:flex;gap:4px;margin-left:auto}
+.tab{padding:5px 12px;border-radius:6px;font-size:12px;cursor:pointer;color:#71717a;transition:all .15s;border:none;background:none}
+.tab.active{background:#27272a;color:#e8e8ec}
+
+.main-body{flex:1;overflow-y:auto;display:flex;gap:0}
+
+/* Panel: Urun + Ayarlar */
+.panel-left{width:320px;flex-shrink:0;border-right:1px solid #27272a;padding:16px;overflow-y:auto}
+.panel-left::-webkit-scrollbar{width:4px}
+.panel-left::-webkit-scrollbar-thumb{background:#3f3f46;border-radius:2px}
+
+.empty-state{display:flex;align-items:center;justify-content:center;height:100%;color:#52525b;font-size:13px;text-align:center;padding:40px}
+
+/* Product detail */
+.prod-img-wrap{border-radius:10px;overflow:hidden;background:#27272a;margin-bottom:12px;aspect-ratio:1;display:flex;align-items:center;justify-content:center}
+.prod-img-wrap img{width:100%;height:100%;object-fit:contain}
+.prod-name{font-size:14px;font-weight:700;color:#fff;margin-bottom:4px}
+.prod-meta{font-size:11px;color:#71717a;margin-bottom:12px}
+.prod-specs{background:#27272a;border-radius:8px;padding:10px;font-size:11px;color:#a1a1aa;line-height:1.7;margin-bottom:16px;white-space:pre-wrap;word-break:break-all}
+
+/* Settings */
+.settings-title{font-size:11px;font-weight:600;color:#71717a;text-transform:uppercase;letter-spacing:.5px;margin-bottom:10px}
+.field{margin-bottom:10px}
+.field label{display:block;font-size:11px;color:#a1a1aa;margin-bottom:4px}
+.field select,.field input,.field textarea{width:100%;background:#27272a;border:1px solid #3f3f46;border-radius:6px;color:#e8e8ec;padding:7px 9px;font-size:12px;outline:none;font-family:inherit}
+.field select:focus,.field input:focus,.field textarea:focus{border-color:#6366f1}
+.field textarea{resize:vertical;min-height:60px}
+
+.btn-gen{width:100%;padding:10px;background:#6366f1;color:#fff;border:none;border-radius:8px;font-size:13px;font-weight:600;cursor:pointer;transition:background .15s;margin-top:4px}
+.btn-gen:hover{background:#4f46e5}
+.btn-gen:disabled{background:#3f3f46;color:#71717a;cursor:not-allowed}
+
+/* Panel: Output */
+.panel-right{flex:1;padding:16px;overflow-y:auto;display:flex;flex-direction:column;gap:12px}
+.panel-right::-webkit-scrollbar{width:4px}
+.panel-right::-webkit-scrollbar-thumb{background:#3f3f46;border-radius:2px}
+
+/* Job status */
+.job-box{background:#18181b;border:1px solid #27272a;border-radius:10px;overflow:hidden}
+.job-head{padding:10px 14px;display:flex;align-items:center;gap:8px;border-bottom:1px solid #27272a}
+.job-status{font-size:11px;font-weight:600;padding:2px 8px;border-radius:20px}
+.job-status.running{background:#172554;color:#60a5fa}
+.job-status.done{background:#14532d;color:#4ade80}
+.job-status.error{background:#450a0a;color:#f87171}
+.job-name{font-size:12px;color:#a1a1aa;flex:1}
+.job-cost{font-size:11px;color:#71717a}
+.job-img{width:100%;display:block}
+.job-prompt{padding:10px 14px;font-size:11px;color:#71717a;line-height:1.6;white-space:pre-wrap;border-top:1px solid #27272a}
+.job-err{padding:14px;font-size:12px;color:#f87171}
+
+.spinner{width:14px;height:14px;border:2px solid #3f3f46;border-top-color:#6366f1;border-radius:50%;animation:spin .7s linear infinite;flex-shrink:0}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* History tab */
+.history-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:12px;padding:16px}
+.hist-card{background:#18181b;border:1px solid #27272a;border-radius:8px;overflow:hidden;cursor:pointer;transition:border-color .15s}
+.hist-card:hover{border-color:#6366f1}
+.hist-card img{width:100%;aspect-ratio:1;object-fit:cover;display:block}
+.hist-info{padding:6px 8px}
+.hist-info p{font-size:10px;color:#71717a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* Fullscreen overlay */
+.overlay{display:none;position:fixed;inset:0;background:rgba(0,0,0,.85);z-index:100;align-items:center;justify-content:center;cursor:zoom-out}
+.overlay.open{display:flex}
+.overlay img{max-width:90vw;max-height:90vh;border-radius:10px}
+</style>
+</head>
+<body>
+
+<div class="layout">
+  <!-- SIDEBAR -->
+  <aside class="sidebar">
+    <div class="sidebar-head">
+      <h1>Nordbron</h1>
+      <p>Görsel Üretici</p>
+    </div>
+    <div class="filter-bar">
+      <select id="catFilter">
+        <option value="">Tüm kategoriler</option>
+      </select>
+      <input id="searchInput" placeholder="Ara…" type="text">
+    </div>
+    <div class="product-list" id="productList">
+      <div class="empty-state">Yükleniyor…</div>
+    </div>
+  </aside>
+
+  <!-- MAIN -->
+  <main class="main">
+    <div class="main-head">
+      <h2 id="mainTitle">Bir ürün seçin</h2>
+      <div class="tabs">
+        <button class="tab active" onclick="showTab('generate')">Üret</button>
+        <button class="tab" onclick="showTab('history')">Geçmiş</button>
+      </div>
+    </div>
+
+    <div class="main-body" id="tabGenerate">
+      <!-- Left: product + settings -->
+      <div class="panel-left" id="productDetail">
+        <div class="empty-state">← Soldan bir ürün seçin</div>
+      </div>
+
+      <!-- Right: output -->
+      <div class="panel-right" id="outputArea">
+        <div class="empty-state" style="margin:auto">Üretilen görseller burada görünür</div>
+      </div>
+    </div>
+
+    <div class="main-body" id="tabHistory" style="display:none">
+      <div id="historyContent" style="width:100%">
+        <div class="empty-state">Yükleniyor…</div>
+      </div>
+    </div>
+  </main>
+</div>
+
+<!-- Fullscreen overlay -->
+<div class="overlay" id="overlay" onclick="this.classList.remove('open')">
+  <img id="overlayImg" src="">
+</div>
+
+<script>
+let allProducts = [];
+let selectedProduct = null;
+let pollTimers = {};
+
+// ── Init ────────────────────────────────────────────────────────────────────
+async function init() {
+  const [cats] = await Promise.all([fetch('/api/categories').then(r => r.json())]);
+  const sel = document.getElementById('catFilter');
+  cats.forEach(c => { const o = document.createElement('option'); o.value = c; o.textContent = c; sel.appendChild(o); });
+  await loadProducts();
+}
+
+async function loadProducts() {
+  const kat = document.getElementById('catFilter').value;
+  const url = kat ? `/api/products?kategori=${encodeURIComponent(kat)}` : '/api/products';
+  allProducts = await fetch(url).then(r => r.json());
+  renderList();
+}
+
+function renderList() {
+  const q = document.getElementById('searchInput').value.toLowerCase();
+  const filtered = q ? allProducts.filter(p =>
+    (p.urun_adi||'').toLowerCase().includes(q) || (p.renk||'').toLowerCase().includes(q)
+  ) : allProducts;
+
+  const el = document.getElementById('productList');
+  if (!filtered.length) { el.innerHTML = '<div class="empty-state">Ürün bulunamadı</div>'; return; }
+
+  el.innerHTML = filtered.map(p => `
+    <div class="product-card ${selectedProduct?.id === p.id ? 'selected' : ''}"
+         onclick="selectProduct(${p.id})">
+      <img src="/api/product-image/${p.id}" alt="" onerror="this.style.opacity=.3">
+      <div class="info">
+        <div class="name">${p.urun_adi}</div>
+        <div class="meta">${p.renk || '—'}<span class="badge">${p.kategori}</span></div>
+      </div>
+    </div>
+  `).join('');
+}
+
+// ── Product selection ────────────────────────────────────────────────────────
+async function selectProduct(id) {
+  selectedProduct = allProducts.find(p => p.id === id);
+  if (!selectedProduct) return;
+  document.querySelectorAll('.product-card').forEach(c => c.classList.remove('selected'));
+  document.querySelectorAll(`.product-card`).forEach(c => {
+    if (c.getAttribute('onclick') === `selectProduct(${id})`) c.classList.add('selected');
+  });
+  document.getElementById('mainTitle').textContent = selectedProduct.urun_adi;
+  renderDetail(selectedProduct);
+}
+
+function renderDetail(p) {
+  const specs = [
+    p.kategori && `Kategori: ${p.kategori}`,
+    p.renk && `Renk: ${p.renk}`,
+    p.beden && `Beden: ${p.beden}`,
+    p.ozellikler && `Özellikler:\n${p.ozellikler}`,
+  ].filter(Boolean).join('\n');
+
+  document.getElementById('productDetail').innerHTML = `
+    <div class="prod-img-wrap">
+      <img src="/api/product-image/${p.id}" alt="${p.urun_adi}" onclick="openOverlay(this.src)">
+    </div>
+    <div class="prod-name">${p.urun_adi}</div>
+    <div class="prod-meta">${p.kategori} · ${p.renk || '—'}</div>
+    <div class="prod-specs">${specs}</div>
+
+    <div class="settings-title">Ayarlar</div>
+    <div class="field">
+      <label>Model</label>
+      <select id="modelSel">
+        <option value="x-ai/grok-imagine-image-quality">Grok Imagine (Image Quality)</option>
+        <option value="x-ai/grok-imagine">Grok Imagine</option>
+        <option value="openai/gpt-image-1">GPT Image 1</option>
+        <option value="google/imagen-4">Imagen 4</option>
+      </select>
+    </div>
+    <div class="field">
+      <label>Boyut</label>
+      <select id="sizeSel">
+        <option value="1024x1024">1024×1024 (Kare)</option>
+        <option value="1024x1792">1024×1792 (Portre)</option>
+        <option value="1792x1024">1792×1024 (Yatay)</option>
+        <option value="1920x2560">1920×2560 (Büyük Portre)</option>
+      </select>
+    </div>
+    <div class="field">
+      <label>Ek yönlendirme (isteğe bağlı)</label>
+      <textarea id="extraPrompt" placeholder="ör: white background, outdoor setting…"></textarea>
+    </div>
+    <button class="btn-gen" onclick="generate()">Görsel Üret</button>
+  `;
+}
+
+// ── Generate ─────────────────────────────────────────────────────────────────
+async function generate() {
+  if (!selectedProduct) return;
+  const btn = document.querySelector('.btn-gen');
+  btn.disabled = true;
+  btn.textContent = 'İstek gönderiliyor…';
+
+  const body = {
+    id: selectedProduct.id,
+    model: document.getElementById('modelSel').value,
+    size: document.getElementById('sizeSel').value,
+    extra: document.getElementById('extraPrompt').value,
+  };
+
+  const res = await fetch('/api/generate', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
+  const data = await res.json();
+
+  btn.disabled = false;
+  btn.textContent = 'Görsel Üret';
+
+  if (data.error) { alert(data.error); return; }
+
+  addJobCard(data.job_id, selectedProduct.urun_adi);
+  pollJob(data.job_id);
+}
+
+function addJobCard(jobId, name) {
+  const area = document.getElementById('outputArea');
+  // Remove empty state
+  area.querySelector('.empty-state')?.remove();
+
+  const div = document.createElement('div');
+  div.className = 'job-box';
+  div.id = `job-${jobId}`;
+  div.innerHTML = `
+    <div class="job-head">
+      <div class="spinner"></div>
+      <span class="job-name">${name}</span>
+      <span class="job-status running">Üretiliyor</span>
+    </div>
+  `;
+  area.prepend(div);
+}
+
+function pollJob(jobId) {
+  const timer = setInterval(async () => {
+    const data = await fetch(`/api/job/${jobId}`).then(r => r.json());
+    if (data.status === 'running') return;
+
+    clearInterval(timer);
+    delete pollTimers[jobId];
+
+    const card = document.getElementById(`job-${jobId}`);
+    if (!card) return;
+
+    if (data.status === 'done') {
+      card.innerHTML = `
+        <div class="job-head">
+          <span class="job-name">${data.image_name}</span>
+          <span class="job-status done">Tamamlandı</span>
+          <span class="job-cost">$${data.cost}</span>
+        </div>
+        <img class="job-img" src="/api/output-image/${data.image_name}"
+             onclick="openOverlay(this.src)" style="cursor:zoom-in">
+        <div class="job-prompt">${data.prompt || ''}</div>
+      `;
+    } else {
+      card.innerHTML = `
+        <div class="job-head">
+          <span class="job-status error">Hata</span>
+        </div>
+        <div class="job-err">${data.message}</div>
+      `;
+    }
+  }, 2000);
+  pollTimers[jobId] = timer;
+}
+
+// ── History ───────────────────────────────────────────────────────────────────
+async function loadHistory() {
+  const files = await fetch('/api/history').then(r => r.json());
+  const el = document.getElementById('historyContent');
+  if (!files.length) { el.innerHTML = '<div class="empty-state">Henüz üretilen görsel yok</div>'; return; }
+  el.innerHTML = `<div class="history-grid">${files.map(f => `
+    <div class="hist-card" onclick="openOverlay('/api/output-image/${f.name}')">
+      <img src="/api/output-image/${f.name}" alt="" loading="lazy">
+      <div class="hist-info"><p>${f.name}</p></div>
+    </div>
+  `).join('')}</div>`;
+}
+
+// ── Tabs ──────────────────────────────────────────────────────────────────────
+function showTab(tab) {
+  document.getElementById('tabGenerate').style.display = tab === 'generate' ? 'flex' : 'none';
+  document.getElementById('tabHistory').style.display = tab === 'history' ? 'flex' : 'none';
+  document.querySelectorAll('.tab').forEach((t, i) => {
+    t.classList.toggle('active', (i === 0 && tab === 'generate') || (i === 1 && tab === 'history'));
+  });
+  if (tab === 'history') loadHistory();
+}
+
+// ── Overlay ───────────────────────────────────────────────────────────────────
+function openOverlay(src) {
+  document.getElementById('overlayImg').src = src;
+  document.getElementById('overlay').classList.add('open');
+}
+
+// ── Events ───────────────────────────────────────────────────────────────────
+document.getElementById('catFilter').addEventListener('change', loadProducts);
+document.getElementById('searchInput').addEventListener('input', renderList);
+
+init();
+</script>
+</body>
+</html>
