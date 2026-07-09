@@ -23,10 +23,8 @@ PRODUCTS_ROOT = OUT_ROOT / "urunler"
 OUTPUT_CSV = OUT_ROOT / "atkilar_page_1_2.csv"
 OUTPUT_XLSX = OUT_ROOT / "atkilar_page_1_2.xlsx"
 
-PAGE_URLS = [
-    "https://nordbron.com/atkilar?o=1&page=1",
-    "https://nordbron.com/atkilar?o=1&page=2",
-]
+CATEGORY_URL = "https://nordbron.com/atkilar"
+SOURCE_CSV = ROOT / "nordbron_atkilar_bereler.csv"
 
 HEADERS = {
     "User-Agent": (
@@ -161,21 +159,33 @@ def product_links_from_cards(soup):
     return products
 
 
+def max_page(soup):
+    pages = []
+    for item in soup.select(".rc-pagination-item"):
+        value = item.get("title") or item.get_text(" ")
+        if str(value).strip().isdigit():
+            pages.append(int(str(value).strip()))
+    return max(pages) if pages else 1
+
+
 def collect_products(session):
+    import csv as _csv
+    if not SOURCE_CSV.is_file():
+        raise FileNotFoundError(f"Kaynak CSV bulunamadi: {SOURCE_CSV}")
     products = []
-    for page_url in PAGE_URLS:
-        print(f"Liste sayfasi: {page_url}")
-        soup = BeautifulSoup(get_text(session, page_url), "html.parser")
-        # JSON-LD on this site only exposes the first 10 products. Product cards
-        # contain the full rendered listing, so prefer cards and keep JSON-LD as fallback.
-        page_products = product_links_from_cards(soup) or product_links_from_json_ld(soup)
-        page_no = parse_qs(urlparse(page_url).query).get("page", [""])[0]
-        print(f"  Bulunan urun: {len(page_products)}")
-        for product in page_products:
-            product["kategori"] = "atkilar"
-            product["liste_sayfasi"] = page_url
-            product["sayfa"] = page_no
-            products.append(product)
+    with SOURCE_CSV.open(encoding="utf-8-sig", newline="") as f:
+        for row in _csv.DictReader(f):
+            if (row.get("kategori") or "").lower() != "atkilar":
+                continue
+            products.append({
+                "urun_adi": row.get("urun_adi", ""),
+                "urun_url": row.get("urun_url", ""),
+                "liste_gorsel_url": row.get("gorsel_url", ""),
+                "kategori": "atkilar",
+                "liste_sayfasi": row.get("liste_sayfasi", ""),
+                "sayfa": row.get("sayfa", "1"),
+            })
+    print(f"CSV'den {len(products)} atki urunu yuklendi: {SOURCE_CSV.name}")
     return products
 
 
@@ -276,15 +286,137 @@ def infer_extension(url, content_type):
     return ".jpg"
 
 
-def download_image(session, image_url, product_dir):
-    if not image_url:
-        return ""
+def _store_id_from_jsonld(soup):
+    for script in soup.find_all("script", attrs={"type": "application/ld+json"}):
+        raw = (script.string or script.get_text() or "").strip()
+        if not raw:
+            continue
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        imgs = []
+        if isinstance(data, dict):
+            if data.get("@type") == "Product":
+                imgs = data.get("image") or []
+            elif isinstance(data.get("@graph"), list):
+                for item in data["@graph"]:
+                    if isinstance(item, dict) and item.get("@type") == "Product":
+                        imgs = item.get("image") or []
+                        break
+        if isinstance(imgs, str):
+            imgs = [imgs]
+        for img_url in imgs:
+            if "myikas.com" not in img_url:
+                continue
+            parts = img_url.split("/")
+            try:
+                return parts[parts.index("images") + 1]
+            except (ValueError, IndexError):
+                continue
+    return ""
+
+
+def extract_detail_images(soup, product_url="", fallback_url=""):
+    """
+    __NEXT_DATA__.pageSpecificData.variantTypes üzerinden URL'deki renk parametresini
+    varyant ID'sine çevirir, ardından variants[]'dan o renge ait görselleri döndürür.
+    Başarısız olursa JSON-LD tüm görsellerine, o da boşsa fallback_url'e düşer.
+    """
+    # 1) __NEXT_DATA__ — URL renk parametresi → variantTypes → variants → images
+    try:
+        tag = soup.find("script", id="__NEXT_DATA__")
+        if tag and product_url:
+            color_slug = slugify(
+                (parse_qs(urlparse(product_url).query).get("renk") or [""])[0]
+            )
+            if color_slug:
+                nd = json.loads(tag.string or "{}")
+                psd = nd.get("props", {}).get("pageProps", {}).get("pageSpecificData", {})
+                # variantTypes üzerinden renk adı → ID eşleştirmesi
+                target_ids: set = set()
+                for vt_entry in (psd.get("variantTypes") or []):
+                    for val in (vt_entry.get("variantType") or {}).get("values") or []:
+                        if slugify(val.get("name", "")) == color_slug:
+                            target_ids.add(val["id"])
+                if target_ids:
+                    store_id = _store_id_from_jsonld(soup)
+                    urls = []
+                    for variant in (psd.get("variants") or []):
+                        v_ids = {vv["id"] for vv in (variant.get("variantValues") or []) if vv.get("id")}
+                        if not target_ids.intersection(v_ids):
+                            continue
+                        for img in sorted(variant.get("images") or [], key=lambda x: x.get("order", 0)):
+                            if img.get("isVideo"):
+                                continue
+                            img_id = img.get("imageId", "")
+                            filename = img.get("fileName", "")
+                            if img_id and filename and store_id:
+                                urls.append(
+                                    f"https://cdn.myikas.com/images/{store_id}/{img_id}/3840/{filename}.webp"
+                                )
+                    if urls:
+                        return urls
+    except Exception:
+        pass
+
+    # 2) JSON-LD — tüm ürün görselleri
+    seen_uuids: set = set()
+    urls = []
+    for script in soup.find_all("script", attrs={"type": "application/ld+json"}):
+        raw = (script.string or script.get_text() or "").strip()
+        if not raw:
+            continue
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        items = []
+        if isinstance(data, dict):
+            if data.get("@type") == "Product":
+                items = [data]
+            elif isinstance(data.get("@graph"), list):
+                items = [d for d in data["@graph"] if isinstance(d, dict) and d.get("@type") == "Product"]
+        for item in items:
+            images = item.get("image") or []
+            if isinstance(images, str):
+                images = [images]
+            for img_url in images:
+                if "myikas.com" not in img_url:
+                    continue
+                parts = img_url.split("/")
+                try:
+                    uid = parts[parts.index("images") + 2]
+                except (ValueError, IndexError):
+                    uid = img_url
+                if uid in seen_uuids:
+                    continue
+                seen_uuids.add(uid)
+                urls.append(re.sub(r"/\d+/([^/]+\.webp)$", r"/3840/\1", img_url))
+
+    # 3) Son çare: liste sayfasından gelen renk-özgü küçük resim
+    if not urls and fallback_url:
+        urls.append(normalize_image_url(fallback_url))
+
+    return urls
+
+
+def download_all_images(session, image_urls, product_dir):
+    """Tüm görselleri indir, (ilk_gorsel_yolu, tüm_yollar_listesi) döndür."""
     images_dir = product_dir / "images"
     images_dir.mkdir(parents=True, exist_ok=True)
-    content, content_type = get_bytes(session, image_url)
-    path = images_dir / f"01{infer_extension(image_url, content_type)}"
-    path.write_bytes(content)
-    return str(path)
+    paths = []
+    for i, url in enumerate(image_urls, 1):
+        try:
+            content, content_type = get_bytes(session, url)
+            ext = infer_extension(url, content_type)
+            path = images_dir / f"{i:02d}{ext}"
+            path.write_bytes(content)
+            paths.append(str(path))
+            print(f"    Gorsel {i}: {path.name}")
+        except Exception as exc:
+            print(f"    ! Gorsel {i} indirilemedi: {url} ({exc})")
+    return (paths[0] if paths else ""), paths
 
 
 def product_key(product):
@@ -310,6 +442,7 @@ def write_tables(rows):
         "ozellikler",
         "urun_url",
         "gorsel_yolu",
+        "gorsel_yollari",
         "gorsel_url",
         "urun_klasoru",
         "liste_sayfasi",
@@ -354,7 +487,9 @@ def main():
         page_text = visible_product_text(soup)
         product_dir = PRODUCTS_ROOT / slugify(product["urun_adi"], "urun")
         product_dir.mkdir(parents=True, exist_ok=True)
-        image_path = download_image(session, product["liste_gorsel_url"], product_dir)
+        all_image_urls = extract_detail_images(soup, product["urun_url"], product["liste_gorsel_url"])
+        print(f"  {len(all_image_urls)} gorsel URL bulundu")
+        first_path, all_paths = download_all_images(session, all_image_urls, product_dir)
 
         row = {
             "kategori": product["kategori"],
@@ -364,7 +499,8 @@ def main():
             "beden": extract_size_from_variant_wrapper(soup, product["urun_url"]),
             "ozellikler": extract_features(page_text),
             "urun_url": product["urun_url"],
-            "gorsel_yolu": image_path,
+            "gorsel_yolu": first_path,
+            "gorsel_yollari": json.dumps(all_paths, ensure_ascii=False),
             "gorsel_url": product["liste_gorsel_url"],
             "urun_klasoru": str(product_dir),
             "liste_sayfasi": product["liste_sayfasi"],

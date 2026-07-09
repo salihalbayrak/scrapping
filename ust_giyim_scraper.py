@@ -43,6 +43,7 @@ FIELDS = [
     "ozellikler",
     "urun_url",
     "gorsel_yolu",
+    "gorsel_yollari",
     "gorsel_url",
     "urun_klasoru",
     "liste_sayfasi",
@@ -308,15 +309,127 @@ def infer_extension(url, content_type):
     return ".jpg"
 
 
-def download_image(session, image_url, product_dir):
-    if not image_url:
-        return ""
+def _store_id_from_jsonld(soup):
+    for script in soup.find_all("script", attrs={"type": "application/ld+json"}):
+        raw = (script.string or script.get_text() or "").strip()
+        if not raw:
+            continue
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        imgs = []
+        if isinstance(data, dict):
+            if data.get("@type") == "Product":
+                imgs = data.get("image") or []
+            elif isinstance(data.get("@graph"), list):
+                for item in data["@graph"]:
+                    if isinstance(item, dict) and item.get("@type") == "Product":
+                        imgs = item.get("image") or []
+                        break
+        if isinstance(imgs, str):
+            imgs = [imgs]
+        for img_url in imgs:
+            if "myikas.com" not in img_url:
+                continue
+            parts = img_url.split("/")
+            try:
+                return parts[parts.index("images") + 1]
+            except (ValueError, IndexError):
+                continue
+    return ""
+
+
+def extract_detail_images(soup, product_url="", fallback_url=""):
+    try:
+        tag = soup.find("script", id="__NEXT_DATA__")
+        if tag and product_url:
+            color_slug = slugify(
+                (parse_qs(urlparse(product_url).query).get("renk") or [""])[0]
+            )
+            if color_slug:
+                nd = json.loads(tag.string or "{}")
+                psd = nd.get("props", {}).get("pageProps", {}).get("pageSpecificData", {})
+                target_ids: set = set()
+                for vt_entry in (psd.get("variantTypes") or []):
+                    for val in (vt_entry.get("variantType") or {}).get("values") or []:
+                        if slugify(val.get("name", "")) == color_slug:
+                            target_ids.add(val["id"])
+                if target_ids:
+                    store_id = _store_id_from_jsonld(soup)
+                    urls = []
+                    for variant in (psd.get("variants") or []):
+                        v_ids = {vv["id"] for vv in (variant.get("variantValues") or []) if vv.get("id")}
+                        if not target_ids.intersection(v_ids):
+                            continue
+                        for img in sorted(variant.get("images") or [], key=lambda x: x.get("order", 0)):
+                            if img.get("isVideo"):
+                                continue
+                            img_id = img.get("imageId", "")
+                            filename = img.get("fileName", "")
+                            if img_id and filename and store_id:
+                                urls.append(
+                                    f"https://cdn.myikas.com/images/{store_id}/{img_id}/3840/{filename}.webp"
+                                )
+                    if urls:
+                        return urls
+    except Exception:
+        pass
+
+    seen_uuids: set = set()
+    urls = []
+    for script in soup.find_all("script", attrs={"type": "application/ld+json"}):
+        raw = (script.string or script.get_text() or "").strip()
+        if not raw:
+            continue
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        items = []
+        if isinstance(data, dict):
+            if data.get("@type") == "Product":
+                items = [data]
+            elif isinstance(data.get("@graph"), list):
+                items = [d for d in data["@graph"] if isinstance(d, dict) and d.get("@type") == "Product"]
+        for item in items:
+            images = item.get("image") or []
+            if isinstance(images, str):
+                images = [images]
+            for img_url in images:
+                if "myikas.com" not in img_url:
+                    continue
+                parts = img_url.split("/")
+                try:
+                    uid = parts[parts.index("images") + 2]
+                except (ValueError, IndexError):
+                    uid = img_url
+                if uid in seen_uuids:
+                    continue
+                seen_uuids.add(uid)
+                urls.append(re.sub(r"/\d+/([^/]+\.webp)$", r"/3840/\1", img_url))
+
+    if not urls and fallback_url:
+        urls.append(normalize_image_url(fallback_url))
+
+    return urls
+
+
+def download_all_images(session, image_urls, product_dir):
     images_dir = product_dir / "images"
     images_dir.mkdir(parents=True, exist_ok=True)
-    content, content_type = get_bytes(session, image_url)
-    path = images_dir / f"01{infer_extension(image_url, content_type)}"
-    path.write_bytes(content)
-    return str(path)
+    paths = []
+    for i, url in enumerate(image_urls, 1):
+        try:
+            content, content_type = get_bytes(session, url)
+            ext = infer_extension(url, content_type)
+            path = images_dir / f"{i:02d}{ext}"
+            path.write_bytes(content)
+            paths.append(str(path))
+            print(f"    Gorsel {i}: {path.name}")
+        except Exception as exc:
+            print(f"    ! Gorsel {i} indirilemedi: {url} ({exc})")
+    return (paths[0] if paths else ""), paths
 
 
 def product_key(product):
@@ -386,7 +499,9 @@ def main():
         product_dir = page_dir / slugify(product["urun_adi"], "urun")
         product_dir.mkdir(parents=True, exist_ok=True)
 
-        image_path = download_image(session, product["liste_gorsel_url"], product_dir)
+        all_image_urls = extract_detail_images(soup, product["urun_url"], product["liste_gorsel_url"])
+        print(f"  {len(all_image_urls)} gorsel URL bulundu")
+        first_path, all_paths = download_all_images(session, all_image_urls, product_dir)
 
         row = {
             "kategori": product["kategori"],
@@ -396,7 +511,8 @@ def main():
             "beden": extract_size(product, soup),
             "ozellikler": extract_features(page_text),
             "urun_url": product["urun_url"],
-            "gorsel_yolu": image_path,
+            "gorsel_yolu": first_path,
+            "gorsel_yollari": json.dumps(all_paths, ensure_ascii=False),
             "gorsel_url": product["liste_gorsel_url"],
             "urun_klasoru": str(product_dir),
             "liste_sayfasi": product["liste_sayfasi"],

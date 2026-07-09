@@ -66,8 +66,12 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
 .field select:focus,.field input:focus,.field textarea:focus{border-color:#6366f1}
 .field textarea{resize:vertical;min-height:60px}
 
-.btn-gen{width:100%;padding:10px;background:#6366f1;color:#fff;border:none;border-radius:8px;font-size:13px;font-weight:600;cursor:pointer;transition:background .15s;margin-top:4px}
-.btn-gen:hover{background:#4f46e5}
+.btn-row{display:flex;gap:8px;margin-top:4px}
+.btn-gen{flex:1;padding:10px;color:#fff;border:none;border-radius:8px;font-size:13px;font-weight:600;cursor:pointer;transition:background .15s}
+.btn-gen.manken{background:#6366f1}
+.btn-gen.manken:hover{background:#4f46e5}
+.btn-gen.urun{background:#0891b2}
+.btn-gen.urun:hover{background:#0e7490}
 .btn-gen:disabled{background:#3f3f46;color:#71717a;cursor:not-allowed}
 
 /* Panel: Output */
@@ -252,41 +256,46 @@ function renderDetail(p) {
       <label>Ek yönlendirme (isteğe bağlı)</label>
       <textarea id="extraPrompt" placeholder="ör: white background, outdoor setting…"></textarea>
     </div>
-    <button class="btn-gen" onclick="generate()">Görsel Üret</button>
+    <div class="btn-row">
+      <button class="btn-gen manken" onclick="generate('manken')">🧍 Mankende Göster</button>
+      <button class="btn-gen urun" onclick="generate('urun')">📦 Ürün Tanıtımı</button>
+    </div>
   `;
 }
 
 // ── Generate ─────────────────────────────────────────────────────────────────
-async function generate() {
+async function generate(mod = 'manken') {
   if (!selectedProduct) return;
-  const btn = document.querySelector('.btn-gen');
-  btn.disabled = true;
-  btn.textContent = 'İstek gönderiliyor…';
+  const btns = document.querySelectorAll('.btn-gen');
+  btns.forEach(b => { b.disabled = true; });
+  const activeBtn = document.querySelector(`.btn-gen.${mod}`);
+  if (activeBtn) activeBtn.textContent = 'İstek gönderiliyor…';
 
   const body = {
     id: selectedProduct.id,
     model: document.getElementById('modelSel').value,
     size: document.getElementById('sizeSel').value,
     extra: document.getElementById('extraPrompt').value,
+    mod,
   };
 
   const res = await fetch('/api/generate', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
   const data = await res.json();
 
-  btn.disabled = false;
-  btn.textContent = 'Görsel Üret';
+  btns.forEach(b => { b.disabled = false; });
+  if (activeBtn) activeBtn.textContent = mod === 'manken' ? '🧍 Mankende Göster' : '📦 Ürün Tanıtımı';
 
   if (data.error) { alert(data.error); return; }
 
-  addJobCard(data.job_id, selectedProduct.urun_adi);
+  addJobCard(data.job_id, selectedProduct.urun_adi, mod);
   pollJob(data.job_id);
 }
 
-function addJobCard(jobId, name) {
+function addJobCard(jobId, name, mod = 'manken') {
   const area = document.getElementById('outputArea');
-  // Remove empty state
   area.querySelector('.empty-state')?.remove();
 
+  const modLabel = mod === 'urun' ? '📦 Ürün Tanıtımı' : '🧍 Manken';
   const div = document.createElement('div');
   div.className = 'job-box';
   div.id = `job-${jobId}`;
@@ -294,6 +303,7 @@ function addJobCard(jobId, name) {
     <div class="job-head">
       <div class="spinner"></div>
       <span class="job-name">${name}</span>
+      <span style="font-size:11px;color:#a1a1aa">${modLabel}</span>
       <span class="job-status running">Üretiliyor</span>
     </div>
   `;

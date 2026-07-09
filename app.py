@@ -72,11 +72,11 @@ def init_db() -> None:
     import csv
     with sqlite3.connect(DB_PATH) as con:
         con.execute("""CREATE TABLE IF NOT EXISTS urunler (
-            id           INTEGER PRIMARY KEY AUTOINCREMENT,
-            kategori     TEXT, sayfa TEXT, urun_adi TEXT, renk TEXT,
-            beden        TEXT, ozellikler TEXT, urun_url TEXT,
-            gorsel_yolu  TEXT, gorsel_url TEXT, urun_klasoru TEXT,
-            liste_sayfasi TEXT
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            kategori      TEXT, sayfa TEXT, urun_adi TEXT, renk TEXT,
+            beden         TEXT, ozellikler TEXT, urun_url TEXT,
+            gorsel_yolu   TEXT, gorsel_yollari TEXT, gorsel_url TEXT,
+            urun_klasoru  TEXT, liste_sayfasi TEXT
         )""")
         for csv_file in sorted(BASE_DIR.glob("*.csv")):
             with open(csv_file, encoding="utf-8-sig", newline="") as f:
@@ -87,12 +87,12 @@ def init_db() -> None:
                 con.execute(
                     """INSERT INTO urunler
                     (kategori,sayfa,urun_adi,renk,beden,ozellikler,
-                     urun_url,gorsel_yolu,gorsel_url,urun_klasoru,liste_sayfasi)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                     urun_url,gorsel_yolu,gorsel_yollari,gorsel_url,urun_klasoru,liste_sayfasi)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (r.get("kategori"), r.get("sayfa"), r.get("urun_adi"),
                      r.get("renk"), r.get("beden"), r.get("ozellikler"),
-                     r.get("urun_url"), r.get("gorsel_yolu"), r.get("gorsel_url"),
-                     r.get("urun_klasoru"), r.get("liste_sayfasi")),
+                     r.get("urun_url"), r.get("gorsel_yolu"), r.get("gorsel_yollari"),
+                     r.get("gorsel_url"), r.get("urun_klasoru"), r.get("liste_sayfasi")),
                 )
         con.commit()
     print(f"DB oluşturuldu: {DB_PATH}")
@@ -161,50 +161,106 @@ def product_text(row: dict) -> str:
     )
 
 
-def build_prompt(row: dict, extra: str = "") -> str:
+def build_prompt(row: dict, extra: str = "", mod: str = "manken") -> str:
     kat = (row.get("kategori") or "").lower()
-    if "atki" in kat:
-        placement = "Wrap the scarf naturally around the neck over a simple outfit."
-    elif "bere" in kat:
-        placement = "Place the beanie/hat naturally on the head."
-    elif "eldiven" in kat:
-        placement = "Show the gloves worn naturally on the hands."
-    elif "kasket" in kat or "sapka" in kat:
-        placement = "Place the cap/hat naturally on the head."
-    elif "canta" in kat:
-        placement = "Show the bag carried naturally by the model."
-    else:
-        placement = "Show the product worn or carried naturally."
-
     extra_line = f"\nExtra request: {extra.strip()}" if extra.strip() else ""
-    return (
-        f"Create a realistic fashion catalog image. "
-        f"The image is the product reference. Show this product on a professional fashion model. {placement}\n"
-        "Preserve the product's exact color, shape, texture, logo, and distinctive details. "
-        "Use clean studio lighting, realistic shadows, natural body proportions, e-commerce catalog style. "
-        "Do not add text, labels, watermarks, extra products, or distorted anatomy.\n\n"
-        f"Product details:\n{product_text(row)}{extra_line}"
-    )
+
+    if mod == "urun":
+        # Ürün tanıtım modu — modelsiz, ürün odaklı
+        if "atki" in kat:
+            styling = "Arrange the scarf in an elegant fold or drape on a clean flat surface or hanging display."
+        elif "bere" in kat:
+            styling = "Place the beanie on a minimal stand or folded neatly on a flat surface."
+        elif "kasket" in kat or "sapka" in kat:
+            styling = "Display the cap/hat on a minimal hat stand or placed on a clean surface at a slight angle."
+        elif "canta" in kat:
+            styling = "Display the bag standing upright or slightly open on a clean surface, showing its shape and details."
+        elif "kulaklik" in kat:
+            styling = "Display the earmuffs flat or on a minimal stand, showing both sides."
+        else:
+            styling = "Display the product neatly on a clean minimal surface or hanging, showing all key details."
+
+        return (
+            "Create a premium product showcase photo for an e-commerce store. "
+            f"The reference images show the exact product. {styling}\n"
+            "Use soft, even studio lighting with subtle shadows to give depth. "
+            "Background should be pure white or very light neutral gray. "
+            "Preserve the product's exact color, texture, pattern, logo, and every distinctive detail from the reference. "
+            "High-end minimalist style, no model, no extra props, no text or watermarks.\n\n"
+            f"Product details:\n{product_text(row)}{extra_line}"
+        )
+    else:
+        # Manken modu (varsayılan)
+        if "atki" in kat:
+            placement = "Wrap the scarf naturally around the neck over a simple outfit."
+        elif "bere" in kat:
+            placement = "Place the beanie/hat naturally on the head."
+        elif "eldiven" in kat:
+            placement = "Show the gloves worn naturally on the hands."
+        elif "kasket" in kat or "sapka" in kat:
+            placement = "Place the cap/hat naturally on the head."
+        elif "canta" in kat:
+            placement = "Show the bag carried naturally by the model."
+        else:
+            placement = "Show the product worn or carried naturally."
+
+        return (
+            "Create a realistic fashion catalog image. "
+            f"The reference images show the exact product. Show this product on a professional fashion model. {placement}\n"
+            "Preserve the product's exact color, shape, texture, logo, and distinctive details. "
+            "Use clean studio lighting, realistic shadows, natural body proportions, e-commerce catalog style. "
+            "Do not add text, labels, watermarks, extra products, or distorted anatomy.\n\n"
+            f"Product details:\n{product_text(row)}{extra_line}"
+        )
 
 
-def run_generation(job_id: str, row: dict, model: str, size: str, extra: str) -> None:
+def collect_reference_images(row: dict) -> list[Path]:
+    """gorsel_yollari JSON dizisinden mevcut tüm görsel yollarını döndür."""
+    paths = []
+    raw = row.get("gorsel_yollari") or ""
+    try:
+        yollar = json.loads(raw) if raw else []
+    except (json.JSONDecodeError, TypeError):
+        yollar = []
+
+    if not yollar and row.get("gorsel_yolu"):
+        yollar = [row["gorsel_yolu"]]
+
+    for yol in yollar:
+        p = resolve_image_path(yol)
+        if p.is_file():
+            paths.append(p)
+        if len(paths) >= 3:
+            break
+
+    return paths
+
+
+def run_generation(job_id: str, row: dict, model: str, size: str, extra: str, mod: str = "manken") -> None:
     api_key = os.environ.get("OPENROUTER_API_KEY", "")
     if not api_key:
         jobs[job_id] = {"status": "error", "message": "OPENROUTER_API_KEY tanımlı değil."}
         return
 
-    gorsel_yolu = resolve_image_path(row.get("gorsel_yolu") or "")
-    if not gorsel_yolu.is_file():
-        jobs[job_id] = {"status": "error", "message": f"Ürün görseli bulunamadı: {gorsel_yolu}"}
+    ref_images = collect_reference_images(row)
+    if not ref_images:
+        jobs[job_id] = {"status": "error", "message": f"Ürün görseli bulunamadı."}
         return
 
-    prompt = build_prompt(row, extra)
+    prompt = build_prompt(row, extra, mod)
     jobs[job_id]["prompt"] = prompt
+    jobs[job_id]["ref_count"] = len(ref_images)
+    jobs[job_id]["mod"] = mod
+
+    input_references = [
+        {"type": "image_url", "image_url": {"url": image_data_url(p)}}
+        for p in ref_images
+    ]
 
     payload = {
         "model": model,
         "prompt": prompt,
-        "input_references": [{"type": "image_url", "image_url": {"url": image_data_url(gorsel_yolu)}}],
+        "input_references": input_references,
         "n": 1,
         "output_format": "png",
         "quality": "high",
@@ -310,16 +366,17 @@ def api_generate():
     model = data.get("model", DEFAULT_MODEL)
     size = data.get("size", "1024x1024")
     extra = data.get("extra", "")
+    mod = data.get("mod", "manken")
 
     try:
         row = get_product(uid)
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
 
-    job_id = f"{uid}_{datetime.now().strftime('%H%M%S%f')}"
-    jobs[job_id] = {"status": "running", "urun_adi": row.get("urun_adi")}
+    job_id = f"{uid}_{mod}_{datetime.now().strftime('%H%M%S%f')}"
+    jobs[job_id] = {"status": "running", "urun_adi": row.get("urun_adi"), "mod": mod}
 
-    t = threading.Thread(target=run_generation, args=(job_id, row, model, size, extra), daemon=True)
+    t = threading.Thread(target=run_generation, args=(job_id, row, model, size, extra, mod), daemon=True)
     t.start()
 
     return jsonify({"job_id": job_id})

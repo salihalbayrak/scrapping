@@ -98,9 +98,34 @@ def source_product_image(row: dict) -> Path:
     raise FileNotFoundError(f"Urun gorseli bulunamadi: {path}")
 
 
-def build_prompt(row: dict, extra_prompt: str = "", use_mannequin: bool = False) -> str:
+def build_prompt(row: dict, extra_prompt: str = "", use_mannequin: bool = False, mod: str = "manken") -> str:
     kategori = (row.get("kategori") or "").lower()
+    extra = ("\nExtra request: " + extra_prompt.strip()) if extra_prompt.strip() else ""
 
+    if mod == "urun":
+        if "atki" in kategori:
+            styling = "Arrange the scarf in an elegant fold or drape on a clean flat surface or hanging display."
+        elif "bere" in kategori:
+            styling = "Place the beanie on a minimal stand or folded neatly on a flat surface."
+        elif "kasket" in kategori or "sapka" in kategori:
+            styling = "Display the cap/hat on a minimal hat stand or placed on a clean surface at a slight angle."
+        elif "canta" in kategori:
+            styling = "Display the bag standing upright or slightly open on a clean surface, showing its shape and details."
+        elif "kulaklik" in kategori:
+            styling = "Display the earmuffs flat or on a minimal stand, showing both sides."
+        else:
+            styling = "Display the product neatly on a clean minimal surface or hanging, showing all key details."
+        return (
+            "Create a premium product showcase photo for an e-commerce store. "
+            f"The reference images show the exact product. {styling}\n"
+            "Use soft, even studio lighting with subtle shadows to give depth. "
+            "Background should be pure white or very light neutral gray. "
+            "Preserve the product's exact color, texture, pattern, logo, and every distinctive detail from the reference. "
+            "High-end minimalist style, no model, no extra props, no text or watermarks.\n\n"
+            f"Product details:\n{product_text(row)}{extra}"
+        )
+
+    # manken modu
     if "atki" in kategori:
         placement = "Wrap the scarf naturally around the neck over a simple outfit."
     elif "bere" in kategori:
@@ -116,12 +141,8 @@ def build_prompt(row: dict, extra_prompt: str = "", use_mannequin: bool = False)
         "The first image is a mannequin/human reference; preserve the face, pose and body proportions. "
         "The second image is the product reference."
         if use_mannequin
-        else f"The image is the product reference. Show this product on a professional fashion model. {placement}"
+        else f"The reference images show the exact product. Show this product on a professional fashion model. {placement}"
     )
-
-    extra = extra_prompt.strip()
-    if extra:
-        extra = "\nExtra request: " + extra
 
     return (
         "Create a realistic fashion catalog image. "
@@ -129,8 +150,7 @@ def build_prompt(row: dict, extra_prompt: str = "", use_mannequin: bool = False)
         "Preserve the product's exact color, shape, texture, logo, and distinctive details from the reference image. "
         "Use clean studio lighting, realistic shadows, natural body proportions, and an e-commerce catalog style. "
         "Do not add text, labels, watermarks, extra products, or distorted anatomy.\n\n"
-        f"Product details:\n{product_text(row)}"
-        f"{extra}"
+        f"Product details:\n{product_text(row)}{extra}"
     )
 
 
@@ -222,6 +242,7 @@ def main() -> int:
     parser.add_argument("--prompt", default="", help="Ek ozel yonlendirme")
     parser.add_argument("--with-mannequin", action="store_true", help="Manken referans gorselini de gonder")
     parser.add_argument("--mannequin", type=Path, default=None, help="Manken referans gorseli yolu")
+    parser.add_argument("--mod", default="manken", choices=["manken", "urun"], help="Uretim modu: manken veya urun")
     parser.add_argument("--size", default="1024x1024", help="Cikti boyutu, orn: 1024x1024 veya 1024x1792")
     args = parser.parse_args()
 
@@ -248,7 +269,7 @@ def main() -> int:
             raise FileNotFoundError(f"Manken gorseli bulunamadi: {args.mannequin}")
         mannequin_path = args.mannequin
 
-    prompt = build_prompt(row, args.prompt, use_mannequin=bool(mannequin_path))
+    prompt = build_prompt(row, args.prompt, use_mannequin=bool(mannequin_path), mod=args.mod)
 
     print(f"Urun     : #{args.id} - {row.get('urun_adi')} ({row.get('renk')})")
     print(f"Kategori : {row.get('kategori')}")
