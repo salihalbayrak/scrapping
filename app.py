@@ -39,19 +39,29 @@ OUTPUT_DIR = BASE_DIR / "outputs" / "gorsel_uretimi"
 
 
 def resolve_image_path(gorsel_yolu: str) -> Path:
-    """Windows mutlak yolunu Render/Linux'ta BASE_DIR'e göre çöz."""
+    """Windows/Linux mutlak yolunu BASE_DIR'e göre çöz."""
     p = Path(gorsel_yolu)
     if p.is_file():
         return p
-    # Yol içinde 'scrapping' klasörünü bul, sonrasını al
-    parts = p.parts
+    # Windows path ayırıcılarını normalize et
+    normalized = gorsel_yolu.replace("\\", "/")
+    parts = normalized.split("/")
+    # Bilinen klasör adlarından birinden sonrasını al
+    anchors = {"scrapping", "atkilar_cekimi", "bereler_cekimi", "kasketler_cekimi",
+               "sapkalar_cekimi", "cantalar_cekimi", "kulakliklar_cekimi",
+               "eldiven_cekimi", "ust_giyim_cekimi", "urunler"}
     for i, part in enumerate(parts):
-        if part.lower() == "scrapping":
-            relative = Path(*parts[i + 1:])
-            candidate = BASE_DIR / relative
+        if part.lower() in anchors and i > 0:
+            candidate = BASE_DIR / "/".join(parts[i:])
             if candidate.is_file():
                 return candidate
-    # Son çare: sadece dosya adına göre ara
+    # Repo kök klasör adlarından doğrudan dene
+    for anchor in anchors:
+        if anchor in normalized:
+            idx = normalized.index(anchor)
+            candidate = BASE_DIR / normalized[idx:]
+            if candidate.is_file():
+                return candidate
     return p
 
 
