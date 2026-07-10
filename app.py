@@ -72,6 +72,25 @@ def resolve_image_path(gorsel_yolu: str) -> Path:
                 candidate = BASE_DIR / stripped[idx:]
                 if candidate.is_file():
                     return candidate
+
+    # urunler/<kategori>/<urun>/<rest> → <kategori>_cekimi/urunler/[sayfa-N/]<urun>/<rest>
+    m = _re.search(r"/urunler/([^/]+)/([^/]+)/(.+)", normalized)
+    if m:
+        cat_raw = m.group(1)
+        prod = m.group(2)
+        rest = m.group(3)
+        cat_dir = cat_raw.replace("-", "_")
+        folder = BASE_DIR / f"{cat_dir}_cekimi" / "urunler"
+        if folder.is_dir():
+            candidate = folder / prod / rest
+            if candidate.is_file():
+                return candidate
+            for sayfa in sorted(folder.iterdir()):
+                if sayfa.is_dir():
+                    candidate = sayfa / prod / rest
+                    if candidate.is_file():
+                        return candidate
+
     return p
 
 
